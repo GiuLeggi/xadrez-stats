@@ -1,25 +1,19 @@
+mod analise;
 mod explorador;
 mod fonte;
 mod metricas;
 mod motor;
 mod partida;
 mod relatorio;
+mod tela;
 
+use analise::{Base, Opcoes, Origem};
 use anyhow::Result;
-use clap::{ArgGroup, Parser, ValueEnum};
-use shakmaty::Position;
-use std::time::Duration;
+use clap::{ArgGroup, Parser};
 
-#[derive(Clone, Copy, PartialEq, ValueEnum)]
-enum Base {
-    Lichess,
-    Masters,
-    Ambas,
-}
-
-/// Estatísticas pós-partida de xadrez.
+/// Estatísticas pós-partida de xadrez. Sem origem, abre a tela.
 #[derive(Parser)]
-#[command(version, group(ArgGroup::new("origem").required(true)))]
+#[command(version, group(ArgGroup::new("origem")))]
 struct Args {
     /// Arquivo PGN ("-" lê da entrada padrão)
     #[arg(group = "origem")]
@@ -33,10 +27,13 @@ struct Args {
     /// Última partida desse usuário no Chess.com
     #[arg(long, group = "origem")]
     chesscom_user: Option<String>,
+    /// Abre a tela mesmo informando uma origem (e já começa a analisar)
+    #[arg(long)]
+    tela: bool,
 
     /// Caminho do executável do Stockfish
-    #[arg(long, default_value = "stockfish")]
-    stockfish: String,
+    #[arg(long)]
+    stockfish: Option<String>,
     /// Profundidade da análise (maior = melhor e mais lento)
     #[arg(short, long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..=60))]
     profundidade: u32,
@@ -64,71 +61,55 @@ struct Args {
 
 fn main() -> Result<()> {
     let a = Args::parse();
-    let pgn = match (&a.pgn, &a.lichess, &a.lichess_user, &a.chesscom_user) {
-        (Some(f), ..) => fonte::arquivo(f)?,
-        (_, Some(id), ..) => fonte::lichess_partida(id)?,
-        (_, _, Some(u), _) => fonte::lichess_ultima(u)?,
-        (_, _, _, Some(u)) => fonte::chesscom_ultima(u)?,
-        _ => unreachable!("o clap exige uma origem"),
+    let origem = None
+        .or(a.pgn.map(Origem::Arquivo))
+        .or(a.lichess.map(Origem::Lichess))
+        .or(a.lichess_user.map(Origem::LichessUsuario))
+        .or(a.chesscom_user.map(Origem::ChesscomUsuario));
+    let abrir_tela = a.tela || origem.is_none();
+    let analisar_ja = origem.is_some();
+    let stockfish_informado = a.stockfish.is_some();
+    let o = Opcoes {
+        origem: origem.unwrap_or(Origem::ChesscomUsuario(String::new())),
+        stockfish: a.stockfish.unwrap_or_else(|| "stockfish".into()),
+        profundidade: a.profundidade,
+        threads: a.threads,
+        hash: a.hash,
+        token: a.token,
+        base: a.base,
+        tolerancia: a.tolerancia,
+        max_plies: a.max_plies,
+        explorer_url: a.explorer_url,
     };
-    let p = partida::ler(&pgn)?;
-    relatorio::cabecalho(&p);
-
-    // 1) Motor
-    let mut motor = motor::Motor::abrir(&a.stockfish, a.threads, a.hash)?;
-    let total = p.posicoes.len();
-    let mut cps = Vec::with_capacity(total);
-    let mut melhores = Vec::with_capacity(total);
-    for (i, pos) in p.posicoes.iter().enumerate() {
-        eprint!("\rAnalisando posição {}/{total}...", i + 1);
-        let (nota, melhor) = if pos.is_checkmate() {
-            (motor::Nota::Mate(0), String::new())
-        } else if pos.is_stalemate() || pos.is_insufficient_material() {
-            (motor::Nota::Cp(0), String::new())
-        } else {
-            motor.avaliar(&partida::fen(pos), a.profundidade)?
-        };
-        cps.push(metricas::para_cp_brancas(nota, pos.turn()));
-        melhores.push(melhor);
+    if abrir_tela {
+        return tela::abrir(o, analisar_ja, stockfish_informado);
     }
-    eprintln!();
-    relatorio::desempenho(&p, &cps, a.profundidade);
-    relatorio::momentos(&p, &cps, &melhores);
-    relatorio::tempo(&p);
 
-    // 2) Aberturas
-    let Some(token) = a.token.filter(|t| !t.is_empty()) else {
+    let p = analise::carregar(&o.origem)?;
+    relatorio::cabecalho(&p);
+    let a = analise::avaliar(p, &o, |i, n| eprint!("\rAnalisando posição {i}/{n}..."))?;
+    eprintln!();
+    relatorio::desempenho(&a.partida, &a.cps, o.profundidade);
+    relatorio::momentos(&a.partida, &a.cps, &a.melhores);
+    relatorio::tempo(&a.partida);
+
+    let bases = analise::aberturas(&a.partida, &o, |n| eprintln!("Consultando base {n}..."));
+    if bases.is_empty() {
         println!("\nABERTURA\n  Pulado: defina LICHESS_TOKEN para consultar o Opening Explorer.");
-        if let Some(eco) = p.tags.get("ECO") {
+        if let Some(eco) = a.partida.tags.get("ECO") {
             println!(
                 "  Segundo o PGN: {eco} {}",
-                p.tags.get("Opening").map_or("", String::as_str)
+                a.partida.tags.get("Opening").map_or("", String::as_str)
             );
         }
-        return Ok(());
-    };
-    let ex = explorador::Explorador {
-        url: a.explorer_url,
-        token,
-        pausa: Duration::from_millis(1000),
-    };
-    let do_lichess =
-        a.lichess.is_some() || a.lichess_user.is_some() || p.tag("Site").contains("lichess.org");
-    for (base, nome, escolha) in [
-        ("masters", "Mestres", Base::Masters),
-        ("lichess", "Lichess", Base::Lichess),
-    ] {
-        if a.base != Base::Ambas && a.base != escolha {
-            continue;
-        }
-        let tol = a
-            .tolerancia
-            .unwrap_or(u64::from(base == "lichess" && do_lichess));
-        eprintln!("Consultando base {nome}...");
-        match ex.analisar(&p, base, tol, a.max_plies) {
-            Ok(e) => relatorio::abertura(&p, nome, &e),
-            // Uma falha de rede não deve derrubar o resto do relatório.
-            Err(err) => println!("\nABERTURA ({nome})\n  Indisponível: {err:#}"),
+    }
+    for (nome, r) in bases {
+        println!("\nABERTURA (base {nome})");
+        match r {
+            Ok(e) => relatorio::linhas_abertura(&a.partida, &e)
+                .iter()
+                .for_each(|l| println!("  {l}")),
+            Err(err) => println!("  Indisponível: {err}"),
         }
     }
     Ok(())

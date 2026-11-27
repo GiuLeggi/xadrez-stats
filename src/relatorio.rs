@@ -4,7 +4,7 @@ use crate::metricas::{chance_vitoria, classificar, rating_estimado, resumir};
 use crate::partida::{Lance, Partida};
 use shakmaty::{Chess, Color, Position, san::SanPlus, uci::UciMove};
 
-fn rotulo(l: &Lance) -> String {
+pub fn rotulo(l: &Lance) -> String {
     let pontos = if l.cor.is_white() { "." } else { "..." };
     format!("{}{pontos} {}", l.numero, l.san)
 }
@@ -63,7 +63,7 @@ pub fn desempenho(p: &Partida, cps: &[i32], profundidade: u32) {
     );
 }
 
-fn san_de_uci(pos: &Chess, uci: &str) -> Option<String> {
+pub fn san_de_uci(pos: &Chess, uci: &str) -> Option<String> {
     let lance = uci.parse::<UciMove>().ok()?.to_move(pos).ok()?;
     Some(SanPlus::from_move(pos.clone(), lance).to_string())
 }
@@ -134,7 +134,8 @@ pub fn tempo(p: &Partida) {
     }
 }
 
-pub fn abertura(p: &Partida, base: &str, e: &Estatistica) {
+pub fn linhas_abertura(p: &Partida, e: &Estatistica) -> Vec<String> {
+    let mut linhas = Vec::new();
     let total = |c: (u64, u64, u64)| c.0 + c.1 + c.2;
     let placar = |c: (u64, u64, u64)| {
         let t = total(c).max(1) as f64;
@@ -145,33 +146,37 @@ pub fn abertura(p: &Partida, base: &str, e: &Estatistica) {
             c.2 as f64 * 100.0 / t
         )
     };
-    println!("\nABERTURA (base {base})");
     match (&e.abertura, e.vezes_abertura) {
         (Some((eco, nome)), Some(c)) => {
-            println!(
-                "  {eco} {nome} (definida em {})",
+            linhas.push(format!(
+                "{eco} {nome} (definida em {})",
                 rotulo(&p.lances[e.ply_abertura - 1])
-            );
-            println!("  Partidas com essa posição: {} | {}", total(c), placar(c));
+            ));
+            linhas.push(format!(
+                "Partidas com essa posição: {} | {}",
+                total(c),
+                placar(c)
+            ));
         }
-        _ => println!("  Abertura não identificada."),
+        _ => linhas.push("Abertura não identificada.".to_string()),
     }
     match e.novidade {
         Some(i) => {
-            println!("  Inédita a partir de {}", rotulo(&p.lances[i]));
+            linhas.push(format!("Inédita a partir de {}", rotulo(&p.lances[i])));
             if let Some(c) = e.ultima_conhecida {
-                println!(
-                    "  Última posição conhecida: {} partida(s) | {}",
+                linhas.push(format!(
+                    "Última posição conhecida: {} partida(s) | {}",
                     total(c),
                     placar(c)
-                );
+                ));
             }
         }
         None if e.limite_atingido => {
-            println!("  Ainda conhecida no limite consultado (--max-plies).")
+            linhas.push("Ainda conhecida no limite consultado (--max-plies).".to_string())
         }
-        None => println!("  A partida inteira já aparece na base."),
+        None => linhas.push("A partida inteira já aparece na base.".to_string()),
     }
+    linhas
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail};
 use shakmaty::{CastlingMode, Chess, Color, EnPassantMode, Position, fen::Fen, san::SanPlus};
 use std::collections::HashMap;
 
+#[derive(Clone)]
 pub struct Lance {
     pub san: String,
     pub uci: String,
@@ -12,6 +13,7 @@ pub struct Lance {
     pub relogio: Option<f64>,
 }
 
+#[derive(Clone)]
 pub struct Partida {
     pub tags: HashMap<String, String>,
     pub lances: Vec<Lance>,
