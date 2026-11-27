@@ -56,14 +56,55 @@ pub fn lichess_partida(entrada: &str) -> Result<String> {
     ))
 }
 
-pub fn lichess_ultima(usuario: &str) -> Result<String> {
-    let u = usuario_valido(usuario)?;
-    baixar(&format!(
-        "https://lichess.org/api/games/user/{u}?max=1&clocks=true&evals=false"
-    ))
+/// Separa um texto com várias partidas em um PGN por partida.
+pub fn separar(pgn: &str) -> Vec<String> {
+    let mut partidas: Vec<String> = Vec::new();
+    for linha in pgn.lines() {
+        if linha.starts_with("[Event ") || partidas.is_empty() {
+            partidas.push(String::new());
+        }
+        if let Some(p) = partidas.last_mut() {
+            p.push_str(linha);
+            p.push('\n');
+        }
+    }
+    partidas.retain(|p| !p.trim().is_empty());
+    partidas
 }
 
-pub fn chesscom_ultima(usuario: &str) -> Result<String> {
+/// As últimas `n` partidas, da mais recente para a mais antiga.
+pub fn lichess_recentes(usuario: &str, n: usize) -> Result<Vec<String>> {
+    let u = usuario_valido(usuario)?;
+    let texto = baixar(&format!(
+        "https://lichess.org/api/games/user/{u}?max={n}&clocks=true&evals=false&opening=true&perfType=ultraBullet,bullet,blitz,rapid,classical,correspondence"
+    ))?;
+    Ok(separar(&texto))
+}
+
+pub fn lichess_ultima(usuario: &str) -> Result<String> {
+    lichess_recentes(usuario, 1)?
+        .into_iter()
+        .next()
+        .with_context(|| format!("nenhuma partida encontrada para '{usuario}'"))
+}
+
+/// Partidas de xadrez padrão de um arquivo mensal, da mais recente para a mais antiga.
+pub fn chesscom_do_mes(dados: &Value) -> Vec<String> {
+    let mut jogos: Vec<&Value> = dados["games"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|j| j["rules"] == "chess" && j["pgn"].is_string())
+        .collect();
+    jogos.sort_by_key(|j| std::cmp::Reverse(j["end_time"].as_u64()));
+    jogos
+        .into_iter()
+        .filter_map(|j| j["pgn"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// As últimas `n` partidas, juntando quantos meses forem necessários.
+pub fn chesscom_recentes(usuario: &str, n: usize) -> Result<Vec<String>> {
     let u = usuario_valido(usuario)?.to_lowercase();
     let lista: Value = serde_json::from_str(&baixar(&format!(
         "https://api.chess.com/pub/player/{u}/games/archives"
@@ -71,20 +112,24 @@ pub fn chesscom_ultima(usuario: &str) -> Result<String> {
     let meses = lista["archives"]
         .as_array()
         .context("sem arquivos de partidas")?;
+    let mut partidas = Vec::new();
     for mes in meses.iter().rev() {
         let url = mes.as_str().context("URL de arquivo inválida")?;
         let dados: Value = serde_json::from_str(&baixar(url)?)?;
-        let ultima = dados["games"].as_array().and_then(|jogos| {
-            jogos
-                .iter()
-                .filter(|j| j["rules"] == "chess" && j["pgn"].is_string())
-                .max_by_key(|j| j["end_time"].as_u64())
-        });
-        if let Some(j) = ultima {
-            return Ok(j["pgn"].as_str().unwrap_or_default().to_string());
+        partidas.extend(chesscom_do_mes(&dados));
+        if partidas.len() >= n {
+            break;
         }
     }
-    bail!("nenhuma partida de xadrez padrão encontrada para '{u}'")
+    partidas.truncate(n);
+    Ok(partidas)
+}
+
+pub fn chesscom_ultima(usuario: &str) -> Result<String> {
+    chesscom_recentes(usuario, 1)?
+        .into_iter()
+        .next()
+        .with_context(|| format!("nenhuma partida de xadrez padrão encontrada para '{usuario}'"))
 }
 
 #[cfg(test)]
@@ -101,5 +146,23 @@ mod testes {
             assert_eq!(id_lichess(e).unwrap(), "q7ZvsdUF");
         }
         assert!(id_lichess("abc").is_err());
+    }
+
+    #[test]
+    fn separa_varias_partidas() {
+        let v = separar("[Event \"a\"]\n\n1. e4 *\n\n[Event \"b\"]\n\n1. d4 *\n");
+        assert_eq!(v.len(), 2);
+        assert!(v[1].contains("d4"));
+        assert!(separar("\n").is_empty());
+    }
+
+    #[test]
+    fn ordena_e_filtra_o_mes() {
+        let dados = serde_json::json!({"games": [
+            {"rules": "chess", "pgn": "antiga", "end_time": 1},
+            {"rules": "chess960", "pgn": "variante", "end_time": 3},
+            {"rules": "chess", "pgn": "nova", "end_time": 2}
+        ]});
+        assert_eq!(chesscom_do_mes(&dados), ["nova", "antiga"]);
     }
 }

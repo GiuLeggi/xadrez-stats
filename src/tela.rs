@@ -2,6 +2,7 @@
 use crate::analise::{self, Abertura, Analise, Opcoes, Origem};
 use crate::metricas::{Classe, chance_vitoria, classificar, rating_estimado, resumir};
 use crate::relatorio::{linhas_abertura, rotulo, san_de_uci, tempos};
+use crate::tela_lote::Lote;
 use anyhow::{Result, anyhow};
 use eframe::egui::{
     self, Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2,
@@ -10,10 +11,17 @@ use egui_plot::{Bar, BarChart, HLine, Line, Plot, PlotPoints, Points, VLine};
 use shakmaty::{Color, Position, Role, Square};
 use std::sync::{Arc, mpsc};
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Aba {
+    Partida,
+    Recentes,
+    Painel,
+}
+
 const AZUL: Color32 = Color32::from_rgb(70, 140, 220);
 const LARANJA: Color32 = Color32::from_rgb(225, 140, 50);
 
-fn cor_da_classe(c: Classe) -> Color32 {
+pub fn cor_da_classe(c: Classe) -> Color32 {
     match c {
         Classe::Imprecisao => Color32::from_rgb(210, 175, 30),
         Classe::Erro => Color32::from_rgb(230, 120, 30),
@@ -31,7 +39,7 @@ fn classe_do_lance(a: &Analise, i: usize) -> Option<Classe> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Fonte {
+pub enum Fonte {
     Chesscom,
     LichessUsuario,
     LichessLink,
@@ -65,7 +73,7 @@ impl Fonte {
     }
 }
 
-enum Mensagem {
+pub(crate) enum Mensagem {
     Status(String),
     Analise(Box<Analise>),
     Aberturas(Vec<Abertura>),
@@ -73,19 +81,21 @@ enum Mensagem {
     Fim,
 }
 
-struct App {
-    opcoes: Opcoes,
-    fonte: Fonte,
-    texto: String,
-    canal: Option<mpsc::Receiver<Mensagem>>,
-    status: String,
-    erro: Option<String>,
-    analise: Option<Analise>,
-    aberturas: Option<Vec<Abertura>>,
+pub struct App {
+    pub(crate) opcoes: Opcoes,
+    pub(crate) fonte: Fonte,
+    pub(crate) texto: String,
+    pub(crate) canal: Option<mpsc::Receiver<Mensagem>>,
+    pub(crate) status: String,
+    pub(crate) erro: Option<String>,
+    pub(crate) analise: Option<Analise>,
+    pub(crate) aberturas: Option<Vec<Abertura>>,
     /// Posição mostrada: 0 = inicial.
-    ply: usize,
-    girado: bool,
+    pub(crate) ply: usize,
+    pub(crate) girado: bool,
     seta: bool,
+    pub(crate) aba: Aba,
+    pub(crate) lote: Lote,
 }
 
 pub fn abrir(opcoes: Opcoes, analisar_ja: bool, stockfish_informado: bool) -> Result<()> {
@@ -124,6 +134,7 @@ pub fn abrir(opcoes: Opcoes, analisar_ja: bool, stockfish_informado: bool) -> Re
                 Origem::LichessUsuario(t) => (Fonte::LichessUsuario, t.clone()),
                 Origem::Lichess(t) => (Fonte::LichessLink, t.clone()),
                 Origem::Arquivo(t) => (Fonte::Arquivo, t.clone()),
+                Origem::Pgn(_) => (Fonte::Arquivo, String::new()),
             };
             let mut app = App {
                 opcoes,
@@ -137,6 +148,8 @@ pub fn abrir(opcoes: Opcoes, analisar_ja: bool, stockfish_informado: bool) -> Re
                 ply: 0,
                 girado: false,
                 seta: true,
+                aba: Aba::Partida,
+                lote: Lote::default(),
             };
             // Lembra o último usuário e o caminho do motor (o token nunca é salvo).
             if let Some(s) = cc.storage {
@@ -165,12 +178,21 @@ pub fn abrir(opcoes: Opcoes, analisar_ja: bool, stockfish_informado: bool) -> Re
 }
 
 impl App {
-    fn iniciar(&mut self, ctx: &egui::Context) {
-        // Caminhos copiados do Windows costumam vir entre aspas.
-        let limpar = |s: &str| s.trim().trim_matches('"').to_string();
+    /// Opções do formulário, já sem aspas e espaços sobrando.
+    pub(crate) fn opcoes_atuais(&self) -> Opcoes {
         let mut o = self.opcoes.clone();
         o.origem = self.fonte.origem(limpar(&self.texto));
         o.stockfish = limpar(&o.stockfish);
+        o
+    }
+
+    fn iniciar(&mut self, ctx: &egui::Context) {
+        let o = self.opcoes_atuais();
+        self.iniciar_com(ctx, o);
+    }
+
+    pub(crate) fn iniciar_com(&mut self, ctx: &egui::Context, o: Opcoes) {
+        self.aba = Aba::Partida;
         let (envio, recebimento) = mpsc::channel();
         self.canal = Some(recebimento);
         self.erro = None;
@@ -283,6 +305,11 @@ impl App {
         if analisar {
             self.iniciar(ui.ctx());
         }
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.aba, Aba::Partida, "Partida");
+            ui.selectable_value(&mut self.aba, Aba::Recentes, "Partidas recentes");
+            ui.selectable_value(&mut self.aba, Aba::Painel, "Painel de aberturas");
+        });
     }
 
     fn painel_tabuleiro(&mut self, ui: &mut egui::Ui) {
@@ -534,8 +561,13 @@ impl App {
     }
 }
 
+fn limpar(s: &str) -> String {
+    // Caminhos copiados do Windows costumam vir entre aspas.
+    s.trim().trim_matches('"').to_string()
+}
+
 /// Gráfico fixo: sem arrastar nem dar zoom, para a rolagem da página funcionar.
-fn grafico<'a>(id: &str, altura: f32) -> Plot<'a> {
+pub fn grafico<'a>(id: &str, altura: f32) -> Plot<'a> {
     Plot::new(id.to_string())
         .height(altura)
         .allow_drag(false)
@@ -683,7 +715,12 @@ fn tabuleiro(ui: &mut egui::Ui, a: &Analise, ply: usize, lado: f32, girado: bool
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.receber();
+        self.lote.receber();
         egui::Panel::top("formulario").show(ui, |ui| self.formulario(ui));
+        if self.aba != Aba::Partida {
+            egui::CentralPanel::default().show(ui, |ui| self.painel_lote(ui));
+            return;
+        }
         if self.analise.is_some() {
             // Largura que deixa o tabuleiro o maior possível sem esmagar os gráficos.
             let largura = (ui.available_height() - 110.0)

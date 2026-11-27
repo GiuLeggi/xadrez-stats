@@ -20,6 +20,8 @@ pub enum Origem {
     Lichess(String),
     LichessUsuario(String),
     ChesscomUsuario(String),
+    /// PGN já baixado (partida escolhida na lista).
+    Pgn(String),
 }
 
 #[derive(Clone)]
@@ -53,6 +55,7 @@ pub fn carregar(origem: &Origem) -> Result<Partida> {
         Origem::Lichess(id) => fonte::lichess_partida(id)?,
         Origem::LichessUsuario(u) => fonte::lichess_ultima(u)?,
         Origem::ChesscomUsuario(u) => fonte::chesscom_ultima(u)?,
+        Origem::Pgn(texto) => texto.clone(),
     };
     partida::ler(&pgn)
 }

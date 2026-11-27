@@ -9,6 +9,10 @@ Estatísticas pós-partida de xadrez no terminal.
 3. Token do Lichess para a parte de aberturas: lichess.org/account/oauth/token, sem marcar escopos.
    `export LICHESS_TOKEN=...` (PowerShell: `$env:LICHESS_TOKEN="..."`). Não comite o token.
 
+## Baixar (Windows)
+Pegue o `xadrez-stats.exe` na página **Releases** do repositório. O Stockfish é instalado à parte
+(stockfishchess.org). Como o executável não é assinado, o Windows pode exibir um aviso.
+
 ## Uso: tela
     cargo run --release
 
@@ -16,6 +20,12 @@ Escolha a origem, informe o usuário (ou link/arquivo), o caminho do Stockfish e
 No tabuleiro, use as setas do teclado, os botões, a lista de lances ou clique no gráfico.
 A seta verde mostra o melhor lance na posição atual. O programa lembra o usuário e o caminho do motor;
 o token nunca é salvo (preencha na tela ou use `LICHESS_TOKEN`).
+
+### Várias partidas
+Escolha Chess.com ou Lichess, informe o usuário e abra a aba **Partidas recentes**. Liste, marque e
+analise em lote. A aba **Painel de aberturas** mostra resultado e precisão por abertura e cor.
+O lote não consulta o Opening Explorer (use **Abrir** numa partida para isso) e os resultados
+ficam só na memória: fechar o programa apaga.
 
 ## Uso: terminal
     cargo run --release -- exemplos/opera.pgn
@@ -36,12 +46,11 @@ Acrescente `--tela` a qualquer um desses para abrir a janela já analisando.
 
 ## Estrutura
 `partida.rs` (PGN) · `motor.rs` (UCI) · `metricas.rs` · `explorador.rs` (aberturas) ·
-`fonte.rs` (downloads) · `analise.rs` (orquestração) · `relatorio.rs` (terminal) · `tela.rs` (janela, com egui)
+`fonte.rs` (downloads) · `analise.rs` (orquestração) · `lote.rs` e `tela_lote.rs` (várias partidas) · `relatorio.rs` (terminal) · `tela.rs` (janela, com egui)
 
 ## Próximos passos
 - Cache local das posições (SQLite) para não repetir consultas
 - Precisão por fase (abertura, meio-jogo, final)
-- Lote das últimas N partidas: aberturas mais jogadas e resultado em cada uma
 - Calibrar o rating com as suas próprias partidas (ACPL x rating, por ritmo)
 - Saída `--json`
 

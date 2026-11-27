@@ -1,11 +1,13 @@
 mod analise;
 mod explorador;
 mod fonte;
+mod lote;
 mod metricas;
 mod motor;
 mod partida;
 mod relatorio;
 mod tela;
+mod tela_lote;
 
 use analise::{Base, Opcoes, Origem};
 use anyhow::Result;
